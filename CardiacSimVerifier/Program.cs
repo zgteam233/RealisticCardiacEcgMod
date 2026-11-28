@@ -67,6 +67,28 @@ namespace CardiacSimVerifier
                 }
                 return;
             }
+            if (Array.Exists(args, a => a == "--atrialdiag"))
+            {
+                sim.ResetToSinus();
+                sim.InduceAtrialFibrillation();
+                for (int ms = 0; ms <= 3000; ms++)
+                {
+                    sim.StepOneMillisecond();
+                    if (ms % 250 == 0)
+                        Console.WriteLine($"AF t={ms,4}ms II={sim.LatestSample.II:+0.000;-0.000} HR={sim.MeasuredHeartRateBpm:F0} Sync={sim.VentricularSynchrony:F2}");
+                }
+
+                Console.WriteLine("--- Atrial Flutter diag ---");
+                sim.ResetToSinus();
+                sim.InduceAtrialFlutter();
+                for (int ms = 0; ms <= 3000; ms++)
+                {
+                    sim.StepOneMillisecond();
+                    if (ms % 250 == 0)
+                        Console.WriteLine($"AFL t={ms,4}ms II={sim.LatestSample.II:+0.000;-0.000} HR={sim.MeasuredHeartRateBpm:F0} Sync={sim.VentricularSynchrony:F2}");
+                }
+                return;
+            }
 
             var scenarios = new List<(string title, List<RecordedPoint> trace)>();
 

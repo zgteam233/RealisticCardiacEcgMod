@@ -247,6 +247,7 @@ namespace RealisticEcgMod
                 {
                     RhythmType.VentricularFibrillation or RhythmType.Asystole => new Color(1f, 0.35f, 0.35f, 1f),
                     RhythmType.VentricularTachycardia => new Color(1f, 0.65f, 0.25f, 1f),
+                    RhythmType.AtrialFibrillation or RhythmType.AtrialFlutter => new Color(1f, 0.82f, 0.35f, 1f),
                     _ => snap.HasRecentPvc ? new Color(1f, 0.92f, 0.35f, 1f) : new Color(0.35f, 1f, 0.62f, 1f)
                 };
             }

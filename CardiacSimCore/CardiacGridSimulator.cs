@@ -65,6 +65,11 @@ namespace CardiacSimCore
         private float _ectopicClockMs;
         private float _vtLoopClockMs;
         private float _vfBreakupClockMs;
+        private float _atrialActivityClockMs;
+        private float _atrialAvClockMs;
+        private float _atrialFibrillationTimerSec;
+        private float _atrialFlutterTimerSec;
+        private int _atrialFlutterAvCounter;
         private readonly Random _rng;
 
         // ECG Dipole & Monitor Filtering
@@ -248,6 +253,11 @@ namespace CardiacSimCore
             _ectopicClockMs = 0f;
             _vtLoopClockMs = 0f;
             _vfBreakupClockMs = 0f;
+            _atrialActivityClockMs = 0f;
+            _atrialAvClockMs = 0f;
+            _atrialFibrillationTimerSec = 0f;
+            _atrialFlutterTimerSec = 0f;
+            _atrialFlutterAvCounter = 0;
             _shockArtifactTimerSec = 0f;
             _hpStateI = 0f;
             _hpStateII = 0f;
@@ -438,6 +448,14 @@ namespace CardiacSimCore
             {
                 InduceVentricularTachycardia();
             }
+            else if (rhythm == RhythmType.AtrialFibrillation)
+            {
+                InduceAtrialFibrillation();
+            }
+            else if (rhythm == RhythmType.AtrialFlutter)
+            {
+                InduceAtrialFlutter();
+            }
 
             // Warm up 1.0s into the ring buffer so restored waveforms display immediately
             for (int k = 0; k < 1000; k++)
@@ -541,6 +559,8 @@ namespace CardiacSimCore
                 _vtLoopClockMs = 0f;
                 _vfConfirmWindows = 0;
                 _vtAutoRevertTimerSec = 0f;
+                _atrialFibrillationTimerSec = 0f;
+                _atrialFlutterTimerSec = 0f;
                 _vfBreakupClockMs = 0f;
             }
             else
@@ -561,6 +581,68 @@ namespace CardiacSimCore
         {
             LastEctopicBeatTimeSec = SimulationTimeSec;
             TriggerFocalZone(47f, 47f, 3.2f);
+        }
+
+        /// <summary>
+        /// Induce chaotic atrial multi-foci activity with irregular AV-node conduction.
+        /// </summary>
+        public void InduceAtrialFibrillation()
+        {
+            for (int i = 0; i < Anatomy.CellCount; i++)
+            {
+                if (Anatomy.Regions[i] == HeartRegion.RightAtrium || Anatomy.Regions[i] == HeartRegion.LeftAtrium)
+                {
+                    float phase = (float)_rng.NextDouble();
+                    if (phase < 0.55f)
+                    {
+                        _state[i] = StateUpstroke;
+                        _phaseTimerMs[i] = 2f + 8f * (float)_rng.NextDouble();
+                        _vm[i] = 14f;
+                        _activeApdMs[i] = 95f + 35f * (float)_rng.NextDouble();
+                    }
+                    else
+                    {
+                        _state[i] = StateResting;
+                        _phaseTimerMs[i] = 0f;
+                        _vm[i] = -85f;
+                    }
+                    _excitationDrive[i] = 0f;
+                }
+            }
+            VentricularSynchrony = Clamp(VentricularSynchrony, 0.70f, 0.90f);
+            MeasuredHeartRateBpm = 145f;
+            _atrialActivityClockMs = 45f;
+            _atrialAvClockMs = 320f;
+            _atrialFibrillationTimerSec = 0f;
+            _atrialFlutterTimerSec = 0f;
+            CurrentRhythm = RhythmType.AtrialFibrillation;
+        }
+
+        /// <summary>
+        /// Induce regular atrial macro-reentry with a typical 2:1 AV conduction pattern.
+        /// </summary>
+        public void InduceAtrialFlutter()
+        {
+            for (int i = 0; i < Anatomy.CellCount; i++)
+            {
+                if (Anatomy.Regions[i] == HeartRegion.RightAtrium || Anatomy.Regions[i] == HeartRegion.LeftAtrium)
+                {
+                    bool activate = ((int)Anatomy.GridX[i] + (int)Anatomy.GridY[i]) % 3 != 0;
+                    _state[i] = activate ? StateUpstroke : StateResting;
+                    _phaseTimerMs[i] = activate ? 3f : 0f;
+                    _vm[i] = activate ? 15f : -85f;
+                    _activeApdMs[i] = 150f;
+                    _excitationDrive[i] = 0f;
+                }
+            }
+            VentricularSynchrony = 0.82f;
+            MeasuredHeartRateBpm = 150f;
+            _atrialActivityClockMs = 175f;
+            _atrialAvClockMs = 400f;
+            _atrialFlutterAvCounter = 0;
+            _atrialFibrillationTimerSec = 0f;
+            _atrialFlutterTimerSec = 0f;
+            CurrentRhythm = RhythmType.AtrialFlutter;
         }
 
         /// <summary>
@@ -831,8 +913,14 @@ namespace CardiacSimCore
                     MyocardialAtpReserve = Math.Min(1f, MyocardialAtpReserve + 0.03f * StepSec);
             }
 
-            // 4. SA Node Pacing (with AV junctional escape backup if SA stops, disabled in Asystole with depleted ATP)
-            if (CurrentRhythm != RhythmType.Asystole && effectiveSaBpm > 1f && MyocardialAtpReserve > 0.05f)
+            // 4. Atrial arrhythmia state machine (AF / AFL), then SA pacing
+            UpdateAtrialArrhythmia(amio, lido);
+
+            // 4.1. SA Node Pacing (with AV junctional escape backup if SA stops, disabled in Asystole with depleted ATP)
+            if (CurrentRhythm != RhythmType.Asystole &&
+                CurrentRhythm != RhythmType.AtrialFibrillation &&
+                CurrentRhythm != RhythmType.AtrialFlutter &&
+                effectiveSaBpm > 1f && MyocardialAtpReserve > 0.05f)
             {
                 _saClockMs -= StepMs;
                 if (_saClockMs <= 0f)
@@ -843,7 +931,10 @@ namespace CardiacSimCore
                     TriggerSaNode();
                 }
             }
-            else if (CurrentRhythm != RhythmType.Asystole && MyocardialAtpReserve > 0.15f)
+            else if (CurrentRhythm != RhythmType.Asystole &&
+                     CurrentRhythm != RhythmType.AtrialFibrillation &&
+                     CurrentRhythm != RhythmType.AtrialFlutter &&
+                     MyocardialAtpReserve > 0.15f)
             {
                 _avEscapeClockMs += StepMs;
                 if (_avEscapeClockMs >= 1500f) // ~40 bpm junctional escape if SA arrests
@@ -863,6 +954,8 @@ namespace CardiacSimCore
             if (CurrentRhythm != RhythmType.Asystole &&
                 CurrentRhythm != RhythmType.VentricularFibrillation &&
                 CurrentRhythm != RhythmType.VentricularTachycardia &&
+                CurrentRhythm != RhythmType.AtrialFibrillation &&
+                CurrentRhythm != RhythmType.AtrialFlutter &&
                 effectiveArrhythmiaStress > 0.34f)
             {
                 // Lidocaine strongly suppresses ischemic / DAD automaticity & ectopic firing
@@ -1251,6 +1344,140 @@ namespace CardiacSimCore
             _activeApdMs[i] = Clamp(baseApd * rateTerm * amioApdMult * ischMult * lidoMult * tempFactor * restitutionMult, 52f, 520f);
         }
 
+        private void UpdateAtrialArrhythmia(float amiodarone, float lidocaine)
+        {
+            if (CurrentRhythm == RhythmType.Asystole ||
+                CurrentRhythm == RhythmType.VentricularFibrillation ||
+                CurrentRhythm == RhythmType.VentricularTachycardia)
+            {
+                return;
+            }
+
+            float atrialCatecholamine = Clamp(Environment.Adrenaline / 1.5f, 0f, 1f);
+            float afScore =
+                0.30f * Environment.AtrialStretch +
+                0.25f * Environment.AtrialIschemia +
+                0.20f * atrialCatecholamine +
+                0.15f * Environment.AtrialConductionDispersion +
+                0.10f * (1f - MyocardialAtpReserve);
+
+            float aflScore =
+                0.35f * Environment.AtrialConductionSlowdown +
+                0.25f * Environment.AtrialStretch +
+                0.20f * Environment.AtrialScarFraction +
+                0.10f * atrialCatecholamine +
+                0.10f * Environment.AtrialIschemia;
+
+            float drugSuppression = 1f / (1f + 0.24f * amiodarone + 0.12f * lidocaine);
+            afScore *= drugSuppression;
+            aflScore *= drugSuppression;
+
+            if (CurrentRhythm == RhythmType.AtrialFibrillation)
+            {
+                _atrialFibrillationTimerSec += StepSec;
+
+                _atrialActivityClockMs -= StepMs;
+                if (_atrialActivityClockMs <= 0f)
+                {
+                    _atrialActivityClockMs = 45f + (float)_rng.NextDouble() * 95f;
+                    int count = 3 + _rng.Next(5);
+                    for (int n = 0; n < count; n++)
+                    {
+                        int attempt = _rng.Next(Anatomy.CellCount);
+                        if (Anatomy.Regions[attempt] == HeartRegion.RightAtrium ||
+                            Anatomy.Regions[attempt] == HeartRegion.LeftAtrium)
+                        {
+                            _state[attempt] = StateUpstroke;
+                            _phaseTimerMs[attempt] = 2f + 7f * (float)_rng.NextDouble();
+                            _vm[attempt] = 12f + 5f * (float)_rng.NextDouble();
+                            _excitationDrive[attempt] = 0f;
+                        }
+                    }
+                }
+
+                _atrialAvClockMs -= StepMs;
+                if (_atrialAvClockMs <= 0f)
+                {
+                    float conductProb = Clamp(
+                        0.72f - 0.35f * amiodarone / 4f -
+                        0.18f * Environment.AtrialConductionSlowdown,
+                        0.25f, 0.78f);
+                    if (_rng.NextDouble() < conductProb)
+                        TriggerAvEscape();
+                    _atrialAvClockMs = 280f + (float)_rng.NextDouble() * 280f;
+                }
+
+                if (afScore < 0.30f && _atrialFibrillationTimerSec >= 8f)
+                {
+                    CurrentRhythm = RhythmType.NormalSinus;
+                    _atrialFibrillationTimerSec = 0f;
+                    _saClockMs = Math.Max(_saClockMs, 650f);
+                }
+                return;
+            }
+
+            if (CurrentRhythm == RhythmType.AtrialFlutter)
+            {
+                _atrialFlutterTimerSec += StepSec;
+
+                _atrialActivityClockMs -= StepMs;
+                if (_atrialActivityClockMs <= 0f)
+                {
+                    _atrialActivityClockMs = 170f;
+                    for (int i = 0; i < Anatomy.CellCount; i++)
+                    {
+                        if ((Anatomy.Regions[i] == HeartRegion.RightAtrium ||
+                             Anatomy.Regions[i] == HeartRegion.LeftAtrium) &&
+                            ((int)Anatomy.GridX[i] + (int)Anatomy.GridY[i] + _atrialFlutterAvCounter) % 4 == 0 &&
+                            _state[i] == StateResting)
+                        {
+                            _state[i] = StateUpstroke;
+                            _phaseTimerMs[i] = 4f;
+                            _vm[i] = 15f;
+                            _excitationDrive[i] = 0f;
+                        }
+                    }
+                    _atrialFlutterAvCounter++;
+                }
+
+                _atrialAvClockMs -= StepMs;
+                if (_atrialAvClockMs <= 0f)
+                {
+                    _atrialAvClockMs = 400f;
+                    if (++_atrialFlutterAvCounter % 2 == 0)
+                        TriggerAvEscape();
+                }
+
+                if (aflScore < 0.35f && _atrialFlutterTimerSec >= 8f)
+                {
+                    CurrentRhythm = RhythmType.NormalSinus;
+                    _atrialFlutterTimerSec = 0f;
+                    _saClockMs = Math.Max(_saClockMs, 650f);
+                }
+                return;
+            }
+
+            if (afScore >= 0.55f)
+            {
+                _atrialFibrillationTimerSec += StepSec;
+                _atrialFlutterTimerSec = 0f;
+                if (_atrialFibrillationTimerSec >= 3f)
+                    InduceAtrialFibrillation();
+            }
+            else if (aflScore >= 0.55f)
+            {
+                _atrialFlutterTimerSec += StepSec;
+                _atrialFibrillationTimerSec = 0f;
+                if (_atrialFlutterTimerSec >= 4f)
+                    InduceAtrialFlutter();
+            }
+            else
+            {
+                _atrialFibrillationTimerSec = Math.Max(0f, _atrialFibrillationTimerSec - StepSec * 0.5f);
+                _atrialFlutterTimerSec = Math.Max(0f, _atrialFlutterTimerSec - StepSec * 0.5f);
+            }
+        }
+
         private void TriggerSaNode()
         {
             float amio = Clamp(AmiodaroneConcentration, 0f, 4f);
@@ -1626,6 +1853,23 @@ namespace CardiacSimCore
                 outI *= vfAmpScale;
                 outII *= vfAmpScale;
             }
+            else if (CurrentRhythm == RhythmType.AtrialFibrillation)
+            {
+                float t = (float)SimulationTimeSec;
+                float noiseI = 0.018f * (float)Math.Sin(2.0 * Math.PI * (5.8 * t + 0.13 * Math.Sin(31.0 * t)));
+                noiseI += 0.012f * (float)Math.Sin(2.0 * Math.PI * (7.4 * t + 0.21 * Math.Sin(19.0 * t)));
+                float noiseII = 0.020f * (float)Math.Sin(2.0 * Math.PI * (6.1 * t + 0.17 * Math.Sin(27.0 * t)));
+                outI = Clamp(outI + noiseI, -1.6f, 1.6f);
+                outII = Clamp(outII + noiseII, -1.6f, 1.6f);
+            }
+            else if (CurrentRhythm == RhythmType.AtrialFlutter)
+            {
+                float t = (float)SimulationTimeSec;
+                float flutterI = 0.055f * (float)Math.Sin(2.0 * Math.PI * 5.0 * t);
+                float flutterII = 0.075f * (float)Math.Sin(2.0 * Math.PI * 5.0 * t);
+                outI = Clamp(outI + flutterI, -1.6f, 1.6f);
+                outII = Clamp(outII + flutterII, -1.6f, 1.6f);
+            }
 
             // Defibrillator monitor shock artifact
             if (_shockArtifactTimerSec > 0f)
@@ -1648,6 +1892,10 @@ namespace CardiacSimCore
                 {
                     _measuredRrMs = _measuredRrMs * 0.45f + rr * 0.55f;
                     MeasuredHeartRateBpm = 60000f / _measuredRrMs;
+                    if (CurrentRhythm == RhythmType.AtrialFibrillation)
+                        MeasuredHeartRateBpm = Clamp(MeasuredHeartRateBpm, 110f, 180f);
+                    else if (CurrentRhythm == RhythmType.AtrialFlutter)
+                        MeasuredHeartRateBpm = Clamp(MeasuredHeartRateBpm, 120f, 170f);
                 }
                 _lastRPeakTimeSec = SimulationTimeSec;
                 _recentVentricularBeats++;
@@ -1732,6 +1980,22 @@ namespace CardiacSimCore
                 {
                     CurrentRhythm = RhythmType.VentricularTachycardia;
                     VentricularSynchrony = Clamp(VentricularSynchrony, 0.35f, 0.55f);
+                }
+                else if (CurrentRhythm == RhythmType.AtrialFibrillation)
+                {
+                    VentricularSynchrony = Clamp(VentricularSynchrony, 0.70f, 0.90f);
+                    if (MeasuredHeartRateBpm < 110f)
+                        MeasuredHeartRateBpm = 110f;
+                    else if (MeasuredHeartRateBpm > 180f)
+                        MeasuredHeartRateBpm = 180f;
+                }
+                else if (CurrentRhythm == RhythmType.AtrialFlutter)
+                {
+                    VentricularSynchrony = Clamp(VentricularSynchrony, 0.78f, 0.92f);
+                    if (MeasuredHeartRateBpm < 120f)
+                        MeasuredHeartRateBpm = 120f;
+                    else if (MeasuredHeartRateBpm > 170f)
+                        MeasuredHeartRateBpm = 170f;
                 }
                 else if (MeasuredHeartRateBpm < 60f)
                     CurrentRhythm = RhythmType.SinusBradycardia;

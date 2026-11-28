@@ -145,6 +145,10 @@ namespace RealisticEcgMod
                     return "心室停搏 (Asystole)";
                 case RhythmType.VentricularFibrillation:
                     return "心室颤动 (VF)";
+                case RhythmType.AtrialFibrillation:
+                    return "心房颤动 (AF)";
+                case RhythmType.AtrialFlutter:
+                    return "心房扑动 (AFL)";
                 case RhythmType.VentricularTachycardia:
                     return "室性心动过速 (VT)";
                 case RhythmType.SinusTachycardia:
@@ -301,6 +305,23 @@ namespace RealisticEcgMod
             float viscosityFactor = Mathf.Clamp(1f + body.bloodViscosity / 200f, 0.55f, 2.0f);
             float venousReturnFactor = Mathf.Clamp(body.thirstBloodPressure > 0.05f ? body.thirstBloodPressure : 1.0f, 0.50f, 1.30f);
 
+            float atrialStretch = Mathf.Clamp01(
+                Mathf.Max(0f, (body.bloodVolumePercentage - 1.0f) * 1.8f) +
+                Mathf.Max(0f, (venousReturnFactor - 1.0f) * 0.8f));
+            float atrialIschemia = Mathf.Clamp01(isch * (0.65f + 0.35f * body.bloodOxygen / 100f));
+            float atrialScar = Mathf.Clamp01(
+                0.45f * atrialIschemia +
+                0.35f * focalTransmural +
+                0.20f * subendoIsch);
+            float atrialConductionSlowdown = Mathf.Clamp01(
+                0.45f * atrialScar +
+                0.35f * atrialIschemia +
+                0.20f * Mathf.Clamp01((37f - body.temperature) / 17f));
+            float atrialConductionDispersion = Mathf.Clamp01(
+                0.50f * atrialScar +
+                0.30f * catecholStress +
+                0.20f * atrialIschemia);
+
             bool allowAtpRecovery = body.alive &&
                                     body.bloodOxygen > 50f &&
                                     (body.bloodPressure > 60f || ctrl.LastSnapshot.MeanArterialPressure5s > 46.5f);
@@ -320,7 +341,12 @@ namespace RealisticEcgMod
                 VesselDiameter = vesselDiameter,
                 BloodViscosityFactor = viscosityFactor,
                 VenousReturnFactor = venousReturnFactor,
-                ExternalAutonomicControl = IsNeurologyOverhaulLoaded
+                ExternalAutonomicControl = IsNeurologyOverhaulLoaded,
+                AtrialStretch = atrialStretch,
+                AtrialIschemia = atrialIschemia,
+                AtrialScarFraction = atrialScar,
+                AtrialConductionSlowdown = atrialConductionSlowdown,
+                AtrialConductionDispersion = atrialConductionDispersion
             };
         }
 
@@ -526,6 +552,20 @@ namespace RealisticEcgMod
             if (body == null) return;
             var ctrl = GetOrCreate(body);
             ctrl.Worker.EnqueueCommand(sim => sim.InduceVentricularFibrillation());
+        }
+
+        public static void InduceAtrialFibrillation(Body? body)
+        {
+            if (body == null) return;
+            var ctrl = GetOrCreate(body);
+            ctrl.Worker.EnqueueCommand(sim => sim.InduceAtrialFibrillation());
+        }
+
+        public static void InduceAtrialFlutter(Body? body)
+        {
+            if (body == null) return;
+            var ctrl = GetOrCreate(body);
+            ctrl.Worker.EnqueueCommand(sim => sim.InduceAtrialFlutter());
         }
 
         public static void TriggerPrematureBeat(Body? body)

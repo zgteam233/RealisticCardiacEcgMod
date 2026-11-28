@@ -41,7 +41,9 @@ namespace CardiacSimCore
         SinusTachycardia = 2,
         VentricularTachycardia = 3,
         VentricularFibrillation = 4,
-        Asystole = 5
+        Asystole = 5,
+        AtrialFibrillation = 6,
+        AtrialFlutter = 7
     }
 
     /// <summary>
@@ -127,6 +129,21 @@ namespace CardiacSimCore
         /// <summary>True when an external autonomic nervous system mod (e.g. NeurologyOverhaulMod) already drives VesselDiameter via Body.bloodVesselSize.</summary>
         public bool ExternalAutonomicControl;
 
+        /// <summary>Atrial chamber stretch [0..1], mainly caused by volume overload or elevated venous pressure.</summary>
+        public float AtrialStretch;
+
+        /// <summary>Global atrial ischemia or hypoxic stress [0..1].</summary>
+        public float AtrialIschemia;
+
+        /// <summary>Fraction of atrial tissue with slow conduction or scar [0..1].</summary>
+        public float AtrialScarFraction;
+
+        /// <summary>Relative atrial conduction slowdown [0..1]. 1.0 is maximal programmed slowdown.</summary>
+        public float AtrialConductionSlowdown;
+
+        /// <summary>Spatial dispersion of atrial refractoriness and conduction [0..1].</summary>
+        public float AtrialConductionDispersion;
+
         public static CardiacEnvironmentInput Normal() => new CardiacEnvironmentInput
         {
             TargetSinusBpm = 72f,
@@ -142,7 +159,12 @@ namespace CardiacSimCore
             VesselDiameter = 1.0f,
             BloodViscosityFactor = 1.0f,
             VenousReturnFactor = 1.0f,
-            ExternalAutonomicControl = false
+            ExternalAutonomicControl = false,
+            AtrialStretch = 0f,
+            AtrialIschemia = 0f,
+            AtrialScarFraction = 0f,
+            AtrialConductionSlowdown = 0f,
+            AtrialConductionDispersion = 0f
         };
     }
 }
